@@ -1,0 +1,76 @@
+# Hermes Agent settings for the infrastructure agent.
+# Merge these keys into ~/.hermes/config.yaml (scripts/install.sh prints a diff
+# instead of overwriting your file). Secrets go in ~/.hermes/.env, never here.
+
+# Pin the exact model you evaluated the agent with, and record it in
+# inventory/agents.yaml. Change it only through a reviewed PR.
+model: anthropic/claude-sonnet-4.5
+
+approvals:
+  mode: manual              # every flagged command waits for a human
+  timeout: 300              # unanswered prompts are denied (fail closed)
+  cron_mode: deny           # scheduled runs never auto-approve
+  single_query_mode: deny
+  unattended_mode: deny
+  approvers_only: true      # the person who asked cannot approve their own request
+  deny:                     # Hermes's own deny list, checked even in --yolo mode
+    - "terraform apply*"
+    - "terraform destroy*"
+    - "tofu apply*"
+    - "git push --force*"
+    - "git push origin main*"
+    - "*curl*|*sh*"
+
+# Run every shell command in a locked-down container with only the agent's
+# scoped credentials. The container is the real boundary; the plugin is the
+# policy layer on top of it.
+terminal:
+  backend: docker
+  docker_image: "nousresearch/hermes-sandbox:desktop"
+  docker_forward_env:
+    - GH_TOKEN                  # fine-grained PAT: this repo only, contents + pull requests
+    - AWS_ROLE_ARN              # read-only role, see docs/setup.md
+    - AWS_WEB_IDENTITY_TOKEN_FILE
+    - AWS_REGION
+    - INFRA_GUARDRAILS_WORKSPACE
+  container_cpu: 2
+  container_memory: 4096
+  container_disk: 20480
+  container_persistent: false   # fresh container each session
+
+auth:
+  adopt_external_logins: false  # do not borrow Claude Code or Codex CLI logins
+
+security:
+  allow_private_urls: false
+
+skills:
+  write_approval: true          # the agent cannot silently rewrite its own skills
+  guard_agent_created: true
+
+memory:
+  write_approval: true
+
+plugins:
+  enabled:
+    - infra-guardrails
+
+mcp_servers:
+  github:
+    command: "docker"
+    args: ["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "ghcr.io/github/github-mcp-server"]
+    env:
+      GITHUB_PERSONAL_ACCESS_TOKEN: "${GH_TOKEN}"
+    # Register only what the agent needs to open and discuss PRs. Tool names
+    # differ between github-mcp-server releases; check yours with /tools and
+    # adjust. The plugin blocks merge/push/delete tools as a second layer.
+    tools:
+      include:
+        - get_file_contents
+        - list_pull_requests
+        - get_pull_request
+        - get_pull_request_status
+        - create_pull_request
+        - add_issue_comment
+    timeout: 60
+    connect_timeout: 30

@@ -1,0 +1,9 @@
+name: infra-guardrails
+version: "0.1.0"
+description: >-
+  Checks every tool call an infrastructure agent makes against a policy file
+  (block, require approval, or allow) and writes a JSONL audit log.
+author: Matthew Agle
+provides_hooks:
+  - pre_tool_call
+  - post_tool_call

@@ -1,0 +1,33 @@
+name: guardrail-tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements-dev.txt
+      - name: Red-team and unit tests for the Hermes guardrail plugin
+        run: pytest -q
+
+  rego:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: open-policy-agent/setup-opa@v2
+        with:
+          version: latest
+      - name: Plan policy tests
+        run: opa test policy/ -v
+      - name: Rego format check
+        run: opa fmt --list --fail policy/

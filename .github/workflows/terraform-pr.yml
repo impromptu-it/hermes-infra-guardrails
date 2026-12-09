@@ -1,0 +1,132 @@
+# Runs on every pull request that touches Terraform. Agent PRs and human PRs go
+# through the same gates; agent PRs get one extra check (agent-scope).
+name: terraform-pr
+
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - "policy/**"
+      - ".github/workflows/terraform-pr.yml"
+
+permissions:
+  contents: read
+  id-token: write        # OIDC to the read-only plan role
+  pull-requests: write   # post the plan summary
+
+concurrency:
+  group: terraform-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  WORKDIR: terraform/envs/dev
+
+jobs:
+  agent-scope:
+    # Agent branches may only change Terraform and docs. This is the CI copy of
+    # the rule the Hermes plugin enforces locally, so it holds even if the
+    # agent's local guardrails were bypassed.
+    if: startsWith(github.head_ref, 'agent/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check changed paths
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          changed=$(git diff --name-only "$base"...HEAD)
+          echo "$changed"
+          bad=$(echo "$changed" | grep -Ev '^(terraform/|docs/)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Agent PRs may only change terraform/ and docs/. Out of scope:"
+            echo "$bad"
+            exit 1
+          fi
+
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: terraform fmt
+        run: terraform fmt -check -recursive terraform/
+      - name: terraform validate (module and env)
+        run: |
+          for dir in terraform/modules/* "$WORKDIR"; do
+            terraform -chdir="$dir" init -backend=false -input=false >/dev/null
+            terraform -chdir="$dir" validate
+          done
+      - uses: terraform-linters/setup-tflint@v4
+      - name: tflint
+        run: tflint --chdir=terraform --recursive
+
+  plan:
+    needs: static
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TF_PLAN_ROLE_ARN }}   # read-only + state read/lock
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+      - name: terraform init
+        run: |
+          terraform -chdir="$WORKDIR" init \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=dev/terraform.tfstate" \
+            -backend-config="region=${{ vars.AWS_REGION }}" \
+            -backend-config="dynamodb_table=${{ vars.TF_LOCK_TABLE }}" \
+            -backend-config="encrypt=true"
+      - name: terraform plan
+        run: |
+          terraform -chdir="$WORKDIR" plan -out=tfplan -no-color | tee plan.txt
+          terraform -chdir="$WORKDIR" show -json tfplan > plan.json
+      - uses: open-policy-agent/setup-opa@v2
+        with:
+          version: latest
+      - name: Install conftest
+        run: |
+          curl -sSL https://github.com/open-policy-agent/conftest/releases/download/v0.56.0/conftest_0.56.0_Linux_x86_64.tar.gz \
+            | tar -xz conftest
+          sudo mv conftest /usr/local/bin/
+      - name: Policy check
+        env:
+          ALLOW_DESTROY: ${{ contains(github.event.pull_request.labels.*.name, 'allow-destroy') }}
+        run: |
+          if [ "$ALLOW_DESTROY" = "true" ]; then
+            echo "allow-destroy label present: skipping the destroy namespace"
+            conftest test plan.json -p policy/terraform --namespace main | tee policy.txt
+          else
+            conftest test plan.json -p policy/terraform --all-namespaces | tee policy.txt
+          fi
+      - name: Post plan summary
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const read = f => fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '(not produced)';
+            const plan = read('plan.txt');
+            const summary = (plan.match(/Plan: .*|No changes\..*/) || ['(see logs)'])[0];
+            const body = [
+              '### Terraform plan (dev)',
+              `**${summary}**`,
+              '',
+              '<details><summary>Policy results</summary>\n\n```\n' + read('policy.txt').slice(-6000) + '\n```\n</details>',
+              '<details><summary>Full plan</summary>\n\n```\n' + plan.slice(-60000) + '\n```\n</details>',
+            ].join('\n');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

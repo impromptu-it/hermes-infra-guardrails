@@ -1,0 +1,22 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.json
+plan.txt
+policy.txt
+crash.log
+backend.hcl
+.terraform.lock.hcl.bak
+
+# Python
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+
+# Secrets
+.env
+*.pem

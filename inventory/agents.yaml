@@ -1,0 +1,40 @@
+# Inventory of AI agents and models with access to infrastructure.
+# Every agent that can touch a repo, cloud account or cluster gets an entry.
+# Changes to this file need owner review (CODEOWNERS).
+
+agents:
+  - id: hermes-infra-agent
+    description: Proposes AWS infrastructure changes as Terraform pull requests.
+    framework: Hermes Agent (Nous Research)
+    model:
+      id: anthropic/claude-sonnet-4.5      # pinned; must match hermes/config.example.yaml
+      pinned: true
+      training_data_vetted: false          # third-party model; we rely on vendor documentation
+    risk_tier: high                        # can propose changes to production infrastructure
+    owner: data-science-platform
+    access:
+      github:
+        identity: fine-grained PAT, single repo
+        permissions: [contents:write, pull_requests:write, metadata:read]
+        cannot: [merge, approve, administer, run workflows, read secrets]
+      aws:
+        identity: IAM role (read-only)
+        permissions: [ReadOnlyAccess minus data reads on artifact buckets]
+        cannot: [write any resource, read Terraform state, assume other roles]
+      runtime: Docker sandbox, cap-drop ALL, no persistent container
+    controls:
+      - Hermes approvals.mode manual, fail closed on timeout
+      - infra-guardrails plugin (pre_tool_call block/approve, JSONL audit log)
+      - CI agent-scope check, OPA plan policies, CODEOWNERS review
+      - Apply only from main after required reviewer approves the environment
+    evaluation:
+      red_team_cases: tests/redteam_cases.yaml
+      owasp_llm_top10_review: docs/threat-model.md
+      last_reviewed: 2026-12-09
+    review_cadence: quarterly, and on any model or permission change
+
+risk_tiers:
+  low: Read-only access to non-sensitive data. No write paths.
+  medium: Can write to non-production systems or open PRs on non-infra repos.
+  high: Can propose or stage changes that reach production infrastructure.
+  critical: Can change production directly. Not permitted for agents.

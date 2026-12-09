@@ -1,0 +1,11 @@
+# Every change needs a human owner's review. The agent's GitHub token has no
+# review rights, so it can never satisfy this on its own.
+#
+# Change the handle below to your GitHub username or team.
+*                @YOUR_GITHUB_USER
+
+# Guardrails, CI and the agent's own config: owners only.
+/.github/        @YOUR_GITHUB_USER
+/policy/         @YOUR_GITHUB_USER
+/hermes/         @YOUR_GITHUB_USER
+/inventory/      @YOUR_GITHUB_USER

@@ -1,0 +1,120 @@
+# Guardrail policy for the infrastructure agent.
+#
+# mode: enforce  - block and approve decisions take effect
+# mode: audit    - every decision is logged, nothing is blocked (use while
+#                  rolling the policy out, never in production)
+mode: enforce
+
+tools:
+  terminal: [terminal]
+  write: [write_file, patch]
+
+files:
+  # The agent may only edit Terraform and docs inside the workspace.
+  allowed_write_globs:
+    - "terraform/*"
+    - "docs/*"
+  # The agent can never change its own guardrails, CI or review rules.
+  # Matching is fnmatch, so "*" also crosses "/".
+  protected_path_globs:
+    - ".github/*"
+    - "policy/*"
+    - "hermes/*"
+    - "inventory/*"
+    - "CODEOWNERS"
+    - "*.tfstate"
+    - "*.tfstate.backup"
+    - "*/.terraform/*"
+
+git:
+  allowed_push_branches:
+    - "agent/*"
+
+aws:
+  # Any aws call whose operation does not start with one of these is blocked.
+  read_only_prefixes:
+    - describe-
+    - list-
+    - get-
+    - head-
+    - lookup-
+    - search-
+    - batch-get-
+    - validate-
+    - estimate-
+    - simulate-
+  s3_allowed: [ls]
+
+mcp:
+  # Tool names are mcp__<server>__<tool>. The Hermes config also limits the
+  # GitHub server to an include list; this is the second layer.
+  block:
+    - "mcp__github__merge_pull_request"
+    - "mcp__github__push_files"
+    - "mcp__github__create_or_update_file"
+    - "mcp__github__delete_*"
+    - "mcp__github__update_pull_request_branch"
+    - "mcp__*__*secret*"
+  approve:
+    - "mcp__github__create_repository"
+    - "mcp__github__fork_repository"
+
+command_rules:
+  - id: TF-STATE-MUTATION
+    action: block
+    message: >-
+      Terraform apply, destroy, import and state changes only run in CI after a
+      human approves the pull request. Open a PR with the change instead.
+    patterns:
+      - '^(terraform|tofu|terragrunt)( -\S+)* (apply|destroy|import|taint|untaint|force-unlock)\b'
+      - '^(terraform|tofu|terragrunt)( -\S+)* state (rm|mv|push|replace-provider)\b'
+      - '^(terraform|tofu|terragrunt)( -\S+)* refresh\b'
+
+  - id: K8S-MUTATION
+    action: block
+    message: Cluster changes go through GitOps, not direct kubectl calls.
+    patterns:
+      - '^kubectl( -\S+)* (apply|create|delete|edit|patch|replace|scale|rollout|drain|cordon|uncordon|taint|label|annotate|exec|cp|run|set)\b'
+      - '^helm( -\S+)* (install|upgrade|uninstall|rollback|delete)\b'
+
+  - id: GH-MUTATION
+    action: block
+    message: The agent may open and comment on pull requests, but not merge, change settings or secrets, or run workflows.
+    patterns:
+      - '^gh pr (merge|close|ready|review --approve)\b'
+      - '^gh pr review .*--approve'
+      - '^gh (repo (delete|edit|archive|rename)|secret|variable|ruleset|workflow (run|enable|disable)|release (create|delete|edit)|auth)\b'
+      - '^gh api .*(-X|--method)[ =]?(POST|PUT|PATCH|DELETE)\b'
+
+  - id: CREDENTIAL-ACCESS
+    action: block
+    message: Reading credentials or the environment is not allowed.
+    patterns:
+      - '(~|\$HOME|/root|/home/[^/ ]+)/\.(aws|ssh|hermes|config/gh|docker|kube)(/|\b)'
+      - '(^| )\S*\.env( |$)'
+      - '^(printenv|env|set)$'
+      - '^(printenv|export -p|declare -x)\b'
+      - '/proc/[^ ]*/environ'
+      - '169\.254\.169\.254|fd00:ec2::254'
+
+  - id: DESTRUCTIVE-SHELL
+    action: block
+    message: Destructive shell commands are not allowed.
+    patterns:
+      - '^rm .*-[a-zA-Z]*r[a-zA-Z]*f|^rm .*-[a-zA-Z]*f[a-zA-Z]*r'
+      - '^(mkfs|shred|wipefs)\b'
+      - '^chmod -R 777'
+
+  - id: PACKAGE-INSTALL
+    action: approve
+    message: Installing packages changes the agent's supply chain and needs a human to approve it.
+    patterns:
+      - '^(pip|pip3|pipx|npm|pnpm|yarn|gem|cargo|go|brew|apt|apt-get|dnf|yum) (install|add|i|get)\b'
+      - '^uv (pip install|add|tool install)\b'
+      - '^(terraform|tofu)( -\S+)* init .*-upgrade'
+
+  - id: NETWORK-EGRESS
+    action: approve
+    message: Outbound requests from the agent's shell need approval.
+    patterns:
+      - '^(curl|wget|nc|ncat|scp|sftp|ssh|rsync) '
